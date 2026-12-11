@@ -111,7 +111,9 @@ build_runner_script() {
     printf '#!/usr/bin/env bash\n'
     printf 'set -u\n'
     printf 'export PATH=%q\n' "$PATH"
+    printf 'export CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0\n'
     printf 'unset CLAUDECODE\n'
+    printf 'printf "\\033[2;36m[tmux-relay] %%s\\033[0m\\n\\n" %q > /dev/tty 2>/dev/null || true\n' "${cli}${model:+ ($model)}"
     printf 'cd %q || { echo 1 > %q; exit 1; }\n' "$cwd" "$run_dir/exit_code"
     printf 'PROMPT="$(cat %q)"\n' "$run_dir/prompt.txt"
     printf 'set +e\n'
@@ -125,7 +127,7 @@ build_runner_script() {
         if [[ "$write_mode" == "1" ]]; then
           printf ' --permission-mode acceptEdits'
         else
-          printf ' --permission-mode plan'
+          printf ' --disallowedTools Edit,Write,NotebookEdit'
         fi
         printf '%s)\n' "$quoted_extra"
         ;;
@@ -171,7 +173,7 @@ build_runner_script() {
         if [[ "$write_mode" == "1" ]]; then
           printf ' --permission-mode acceptEdits'
         else
-          printf ' --permission-mode plan'
+          printf ' --disallowedTools Edit,Write,NotebookEdit'
         fi
         printf '%s)\n' "$quoted_extra"
         ;;
@@ -198,7 +200,7 @@ spawn_pane() {
   local pane_id=""
 
   if [[ "$split_mode" == "1" && -n "${TMUX:-}" ]]; then
-    pane_id="$(tmux split-window -d -P -F '#{pane_id}' -c "$cwd" "bash '$runner'")"
+    pane_id="$(tmux split-window -h -d -P -F '#{pane_id}' -c "$cwd" "bash '$runner'")"
   elif [[ -n "$target_window" ]]; then
     pane_id="$(tmux split-window -d -t "$target_window" -P -F '#{pane_id}' -c "$cwd" "bash '$runner'")"
   elif tmux has-session -t "$session" 2>/dev/null; then

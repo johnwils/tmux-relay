@@ -80,7 +80,7 @@ assert_contains "claude ask unsets CLAUDECODE" "$out" "CLAUDECODE=unset"
 assert_contains "claude ask uses -p" "$out" "ARG1=-p"
 assert_contains "claude ask passes prompt" "$out" "ARG2=hello world"
 assert_contains "claude ask passes model" "$out" "ARG4=haiku"
-assert_contains "claude ask defaults to plan mode" "$out" "ARG6=plan"
+assert_contains "claude ask defaults to read-only" "$out" "ARG6=Edit,Write,NotebookEdit"
 
 out="$(bash "$SCRIPT" ask codex --session "$TEST_SESSION" --cwd "$WORK_DIR" --model o4-mini --write --prompt "fix bug" 2>/dev/null)"
 assert_contains "codex ask uses exec" "$out" "ARG1=exec"
