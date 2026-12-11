@@ -95,7 +95,8 @@ build_runner_script() {
   local model="$3"
   local cwd="$4"
   local write_mode="$5"
-  shift 5
+  local barrier="$6"
+  shift 6
   local extra_args=("$@")
 
   local runner="$run_dir/run.sh"
@@ -185,6 +186,9 @@ build_runner_script() {
     printf '"${cmd[@]}" 2>&1 | tee %q\n' "$run_dir/output.txt"
     printf 'rc="${PIPESTATUS[0]}"\n'
     printf 'printf "%%s\\n" "$rc" > %q && mv %q %q\n' "$run_dir/exit_code.tmp" "$run_dir/exit_code.tmp" "$run_dir/exit_code"
+    if [[ -n "$barrier" ]]; then
+      printf 'while [[ -d %q && ! -f %q ]]; do sleep 0.1; done\n' "$run_dir" "$barrier"
+    fi
     printf 'exit "$rc"\n'
   } > "$runner"
 
@@ -362,7 +366,7 @@ cmd_ask() {
   [[ -s "$run_dir/prompt.txt" ]] || die "prompt is empty"
 
   : > "$run_dir/output.txt"
-  build_runner_script "$run_dir" "$cli" "$model" "$cwd" "$write_mode" "${extra_args[@]:-}"
+  build_runner_script "$run_dir" "$cli" "$model" "$cwd" "$write_mode" "" "${extra_args[@]:-}"
 
   local pane_id
   pane_id="$(spawn_pane "$run_dir/run.sh" "$cwd" "$split_mode" "$session")"
@@ -445,6 +449,13 @@ cmd_fanout() {
   local labels=()
   local run_dirs=()
   local target_window=""
+  local barrier=""
+  if [[ "$split_mode" == "1" && -n "${TMUX:-}" ]]; then
+    local barrier_dir
+    barrier_dir="$(mktemp -d "${TMPDIR:-/tmp}/tmux-relay-barrier.XXXXXX")"
+    TMP_DIRS+=("$barrier_dir")
+    barrier="$barrier_dir/release"
+  fi
   local task lhs rhs cli model run_dir pane_id
 
   for task in "${tasks[@]}"; do
@@ -477,7 +488,7 @@ cmd_fanout() {
     [[ -s "$run_dir/prompt.txt" ]] || die "task prompt is empty for $lhs"
 
     : > "$run_dir/output.txt"
-    build_runner_script "$run_dir" "$cli" "$model" "$cwd" "$write_mode" "${extra_args[@]:-}"
+    build_runner_script "$run_dir" "$cli" "$model" "$cwd" "$write_mode" "$barrier" "${extra_args[@]:-}"
 
     pane_id="$(spawn_pane "$run_dir/run.sh" "$cwd" "$split_mode" "$session" "$target_window")"
     if [[ -z "$target_window" && "$split_mode" != "1" ]]; then
@@ -500,6 +511,13 @@ cmd_fanout() {
   fi
 
   wait_for_runs "$timeout" "${entries[@]}" || true
+
+  if [[ -n "$barrier" ]]; then
+    if [[ "${TMUX_RELAY_HOLD:-0}" != "0" ]]; then
+      sleep "${TMUX_RELAY_HOLD}"
+    fi
+    : > "$barrier"
+  fi
 
   local overall_rc=0
   local i rc
