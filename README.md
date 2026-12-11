@@ -85,3 +85,7 @@ bash -n scripts/tmux-relay.sh
 shellcheck scripts/tmux-relay.sh tests/test_tmux_relay.sh
 bash tests/test_tmux_relay.sh
 ```
+
+---
+
+Built by [John Wilson](https://jdwilson.ca) — maker of [Whetstone](https://index9.dev).
