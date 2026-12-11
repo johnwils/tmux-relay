@@ -9,7 +9,7 @@ Use the native coding CLIs you already pay for — **Claude Code**, **Codex**, *
 Install globally across every coding agent on your machine:
 
 ```bash
-npx skills add <your-github-handle>/tmux-relay -g
+npx skills add johnwils/tmux-relay -g
 ```
 
 Requires `bash` and `tmux` (macOS, Linux, or Windows via WSL).
