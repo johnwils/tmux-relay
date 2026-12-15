@@ -28,6 +28,20 @@ for arg in "\$@"; do
   printf 'ARG%d=%s\n' "\$idx" "\$arg"
   idx=\$((idx + 1))
 done
+for arg in "\$@"; do
+  if [[ "\$arg" == __TOUCH__* ]]; then
+    touch "\${arg#__TOUCH__}"
+    sleep 10
+  fi
+done
+if [[ "\$*" == *"__STREAM__"* ]]; then
+  printf '%s\n' '{"type":"text","data":"Hello "}' '{"type":"text","data":"stream"}' '{"type":"tool_call","title":"read_file","rawInput":{"path":"a.txt"}}' '{"type":"end"}'
+  echo WARN-SANDBOX >&2
+fi
+if [[ "\$*" == *"__PARTIAL__"* ]]; then
+  printf '%s\n' '{"type":"text","data":"partial-text"}'
+  sleep 10
+fi
 if [[ "\$*" == *"__SLEEP__"* ]]; then
   sleep 10
 fi
@@ -39,6 +53,23 @@ EOF
 done
 
 export PATH="$MOCK_DIR:$PATH"
+export TMUX_RELAY_DIR="$WORK_DIR/relay"
+
+reset_runs() {
+  rm -rf "$TMUX_RELAY_DIR"
+  mkdir -p "$TMUX_RELAY_DIR"
+}
+
+count_runs() {
+  find "$TMUX_RELAY_DIR" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' '
+}
+
+first_root() {
+  find "$TMUX_RELAY_DIR" -mindepth 1 -maxdepth 1 -type d | head -n 1
+}
+
+HAVE_JQ=0
+command -v jq >/dev/null 2>&1 && HAVE_JQ=1
 
 assert_contains() {
   local name="$1"
@@ -134,6 +165,87 @@ rc=$?
 set -e
 assert_eq "fanout propagates non-zero exit" "1" "$rc"
 assert_contains "fanout records failing exit code" "$out" "=== [2] grok [exit=7] ==="
+
+reset_runs
+err_file="$WORK_DIR/stderr.txt"
+out="$(bash "$SCRIPT" ask grok --session "$TEST_SESSION" --cwd "$WORK_DIR" --prompt "inspect" 2>"$err_file")"
+err="$(cat "$err_file")"
+assert_contains "grok read-only allows only read tools" "$out" "ARG3=--tools"
+assert_contains "grok read-only tool list" "$out" "ARG4=Read,Glob,Grep"
+assert_contains "grok read-only auto-approves" "$out" "ARG5=--always-approve"
+assert_contains "grok read-only uses sandbox" "$out" "ARG7=read-only"
+assert_eq "grok read-only drops NotebookEdit" "no" "$([[ "$out" == *NotebookEdit* ]] && echo yes || echo no)"
+sid="$(printf '%s\n' "$out" | sed -n '/^ARG[0-9]*=-s$/{n;s/^ARG[0-9]*=//;p;}')"
+uuid_re='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+assert_eq "grok gets a lowercase uuid session id" "yes" "$([[ "$sid" =~ $uuid_re ]] && echo yes || echo no)"
+assert_contains "stderr names the grok session id" "$err" "grok session $sid"
+assert_eq "exit 0 prunes the run root" "0" "$(count_runs)"
+
+if [[ "$HAVE_JQ" == "1" ]]; then
+  reset_runs
+  out="$(bash "$SCRIPT" ask grok --session "$TEST_SESSION" --cwd "$WORK_DIR" --prompt "__STREAM__" 2>/dev/null)"
+  assert_contains "grok stream renders text" "$out" "Hello stream"
+  assert_contains "grok stream renders tool line" "$out" "[tool] read_file"
+  assert_eq "grok stream hides raw json" "no" "$([[ "$out" == *'{"type"'* ]] && echo yes || echo no)"
+  assert_eq "grok stream hides stderr warning on success" "no" "$([[ "$out" == *WARN-SANDBOX* ]] && echo yes || echo no)"
+
+  reset_runs
+  set +e
+  out="$(bash "$SCRIPT" ask grok --session "$TEST_SESSION" --cwd "$WORK_DIR" --prompt "__STREAM__ __FAIL__" 2>/dev/null)"
+  set -e
+  assert_contains "grok stream appends stderr on failure" "$out" "WARN-SANDBOX"
+fi
+
+reset_runs
+set +e
+out="$(bash "$SCRIPT" ask grok --session "$TEST_SESSION" --cwd "$WORK_DIR" --prompt "__FAIL__" 2>"$err_file")"
+rc=$?
+set -e
+err="$(cat "$err_file")"
+root="$(first_root)"
+assert_eq "failed run returns its exit code" "7" "$rc"
+assert_eq "failed run keeps the run root" "1" "$(count_runs)"
+assert_eq "failed run keeps output.txt" "yes" "$([[ -f "$root/1-grok/output.txt" ]] && echo yes || echo no)"
+assert_eq "failed run keeps session_id" "yes" "$([[ -s "$root/1-grok/session_id" ]] && echo yes || echo no)"
+assert_contains "failed run logs the kept dir" "$err" "run kept: $root"
+
+if [[ "$HAVE_JQ" == "1" ]]; then
+  reset_runs
+  set +e
+  out="$(bash "$SCRIPT" ask grok --session "$TEST_SESSION" --cwd "$WORK_DIR" --timeout 3 --prompt "__PARTIAL__" 2>/dev/null)"
+  rc=$?
+  set -e
+  root="$(first_root)"
+  assert_eq "grok timeout returns 124" "124" "$rc"
+  assert_contains "grok timeout prints partial output" "$out" "partial-text"
+  assert_contains "grok timeout keeps partial output on disk" "$(cat "$root/1-grok/output.txt")" "partial-text"
+fi
+
+reset_runs
+marker="$WORK_DIR/started"
+bash "$SCRIPT" ask claude --session "$TEST_SESSION" --cwd "$WORK_DIR" --timeout 60 --prompt "__TOUCH__$marker" >/dev/null 2>&1 &
+relay_pid=$!
+for _ in $(seq 1 200); do
+  [[ -f "$marker" ]] && break
+  sleep 0.1
+done
+assert_eq "TERM test: pane work started" "yes" "$([[ -f "$marker" ]] && echo yes || echo no)"
+kill -TERM "$relay_pid"
+set +e
+wait "$relay_pid"
+rc=$?
+set -e
+assert_eq "TERM exits 143" "143" "$rc"
+assert_eq "TERM keeps the run root" "1" "$(count_runs)"
+
+reset_runs
+set +e
+bash "$SCRIPT" fanout --session "$TEST_SESSION" --cwd "$WORK_DIR" \
+  --task "claude=ok" \
+  --task "grok=__FAIL__" >/dev/null 2>&1
+set -e
+root="$(first_root)"
+assert_eq "fanout failure keeps every task dir" "yes" "$([[ -f "$root/1-claude/output.txt" && -f "$root/2-grok/output.txt" ]] && echo yes || echo no)"
 
 printf '\nResults: %d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]
