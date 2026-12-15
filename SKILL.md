@@ -95,5 +95,8 @@ Use `@/path/to/prompt.txt` on the right side of `=` for multiline task prompts.
 
 - Never use raw `tmux send-keys` to type prompts. Always use `scripts/tmux-relay.sh` so multiline prompts and quotes never break.
 - Keep spawned runs read-only by default. Pass `--write` only when edits are requested.
+- Grok read-only mode has no shell. Put the diff or file text in the prompt instead of asking grok to run `git diff`.
+- Failed, timed-out, and interrupted runs keep their run directory. The path prints to stderr as `run kept: <dir>`. Successful runs delete it. Set `TMUX_RELAY_DIR` to change where run directories live.
+- Every grok run gets a session ID. It prints to stderr as `grok session <id>`. Run `grok export <id>` to read the full transcript.
 - Set `--timeout` higher than 300 seconds for large multi-file reviews or refactors.
 - Synthesize the returned outputs concisely for the user instead of dumping noisy logs unchanged.

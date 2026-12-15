@@ -82,9 +82,20 @@ Run the syntax check, linter, and automated test suite:
 
 ```bash
 bash -n scripts/tmux-relay.sh
-shellcheck scripts/tmux-relay.sh tests/test_tmux_relay.sh
+shellcheck scripts/tmux-relay.sh tests/test_tmux_relay.sh tests/smoke.sh
 bash tests/test_tmux_relay.sh
 ```
+
+The smoke test calls the real CLIs and spends model tokens, so it never runs by default. It skips any CLI that is not installed. Pass CLI names to limit the run:
+
+```bash
+bash tests/smoke.sh
+bash tests/smoke.sh grok
+```
+
+Each run checks a plain reply and a read-only write canary. Grok also checks live output and `grok export`.
+
+Failed runs keep their files under `TMUX_RELAY_DIR` (default `${TMPDIR:-/tmp}/tmux-relay`). The path prints to stderr as `run kept: <dir>`.
 
 ---
 

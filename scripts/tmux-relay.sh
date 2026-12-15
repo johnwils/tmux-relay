@@ -4,17 +4,55 @@ set -euo pipefail
 SUPPORTED_CLIS=(claude codex gemini agy grok)
 DEFAULT_SESSION="tmux-relay"
 DEFAULT_TIMEOUT=300
-TMP_DIRS=()
+RUN_ROOT=""
+SPAWNED=0
+# shellcheck disable=SC2016
+GROK_JQ_FILTER='. as $l | (try fromjson catch null) as $e
+| if ($e|type) != "object" then $l + "\n"
+  elif $e.type == "text" then $e.data
+  elif $e.type == "tool_call" then "\n[tool] \($e.title // $e.toolName // "?") \($e.rawInput // {} | tojson | .[0:120])\n"
+  elif $e.type == "error" then "\n[error] \($e.message // "unknown")\n"
+  elif $e.type == "end" then "\n"
+  else empty end'
 
-cleanup() {
-  local dir
-  for dir in "${TMP_DIRS[@]:-}"; do
-    if [[ -n "$dir" && -d "$dir" ]]; then
-      rm -rf "$dir"
-    fi
-  done
+on_exit() {
+  local rc="$1"
+  [[ -n "$RUN_ROOT" && -d "$RUN_ROOT" ]] || return 0
+  : > "$RUN_ROOT/release"
+  if [[ "$rc" == "0" || "$SPAWNED" == "0" ]]; then
+    rm -rf "$RUN_ROOT"
+  else
+    log "run kept: $RUN_ROOT"
+  fi
 }
-trap cleanup EXIT INT TERM
+trap 'on_exit $?' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+make_run_root() {
+  local tmp="${TMPDIR:-/tmp}"
+  local base="${TMUX_RELAY_DIR:-${tmp%/}/tmux-relay}"
+  mkdir -p "$base"
+  RUN_ROOT="$(mktemp -d "$base/$(date +%Y%m%d-%H%M%S)-XXXXXX")"
+}
+
+new_session_id() {
+  local id=""
+  if command -v uuidgen >/dev/null 2>&1; then
+    id="$(uuidgen | tr '[:upper:]' '[:lower:]')"
+  elif [[ -r /proc/sys/kernel/random/uuid ]]; then
+    id="$(cat /proc/sys/kernel/random/uuid)"
+  fi
+  printf '%s' "$id"
+}
+
+log_session() {
+  local id
+  if [[ -s "$1/session_id" ]]; then
+    id="$(<"$1/session_id")"
+    log "grok session $id (grok export $id)"
+  fi
+}
 
 die() {
   printf '[tmux-relay] error: %s\n' "$*" >&2
@@ -38,6 +76,9 @@ Supported CLIs:
   gemini   Google Gemini CLI
   agy      Google Antigravity CLI
   grok     xAI Grok Build CLI (unified with Cursor CLI)
+
+Environment:
+  TMUX_RELAY_DIR            Run directory root (default: ${TMPDIR:-/tmp}/tmux-relay). Failed runs are kept there.
 
 Common options:
   -m, --model <model>       Model ID or alias for the target CLI (ask only)
@@ -98,6 +139,18 @@ build_runner_script() {
   local barrier="$6"
   shift 6
   local extra_args=("$@")
+  local session_id=""
+  local stream=0
+  if [[ "$cli" == "grok" ]]; then
+    session_id="$(new_session_id)"
+    if [[ -n "$session_id" ]]; then
+      printf '%s\n' "$session_id" > "$run_dir/session_id"
+      log_session "$run_dir"
+    fi
+    if command -v jq >/dev/null 2>&1; then
+      stream=1
+    fi
+  fi
 
   local runner="$run_dir/run.sh"
   local quoted_extra=""
@@ -114,7 +167,7 @@ build_runner_script() {
     printf 'export PATH=%q\n' "$PATH"
     printf 'export CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0\n'
     printf 'unset CLAUDECODE\n'
-    printf 'printf "\\033[2;36m[tmux-relay] %%s\\033[0m\\n\\n" %q > /dev/tty 2>/dev/null || true\n' "${cli}${model:+ ($model)}"
+    printf 'printf "\\033[2;36m[tmux-relay] %%s\\033[0m\\n\\n" %q > /dev/tty 2>/dev/null || true\n' "${cli}${model:+ ($model)}${session_id:+ session $session_id}"
     printf 'cd %q || { echo 1 > %q; exit 1; }\n' "$cwd" "$run_dir/exit_code"
     printf 'PROMPT="$(cat %q)"\n' "$run_dir/prompt.txt"
     printf 'set +e\n'
@@ -174,7 +227,13 @@ build_runner_script() {
         if [[ "$write_mode" == "1" ]]; then
           printf ' --permission-mode acceptEdits'
         else
-          printf ' --disallowedTools Edit,Write,NotebookEdit'
+          printf ' --tools Read,Glob,Grep --always-approve --sandbox read-only'
+        fi
+        if [[ -n "$session_id" ]]; then
+          printf ' -s %q' "$session_id"
+        fi
+        if [[ "$stream" == "1" ]]; then
+          printf ' --output-format streaming-json'
         fi
         printf '%s)\n' "$quoted_extra"
         ;;
@@ -183,11 +242,17 @@ build_runner_script() {
         ;;
     esac
 
-    printf '"${cmd[@]}" 2>&1 | tee %q\n' "$run_dir/output.txt"
-    printf 'rc="${PIPESTATUS[0]}"\n'
+    if [[ "$stream" == "1" ]]; then
+      printf '"${cmd[@]}" 2>%q | jq --unbuffered -Rrj %q | tee %q\n' "$run_dir/stderr.txt" "$GROK_JQ_FILTER" "$run_dir/output.txt"
+      printf 'rc="${PIPESTATUS[0]}"\n'
+      printf 'if [[ "$rc" != "0" && -s %q ]]; then tee -a %q < %q; fi\n' "$run_dir/stderr.txt" "$run_dir/output.txt" "$run_dir/stderr.txt"
+    else
+      printf '"${cmd[@]}" 2>&1 | tee %q\n' "$run_dir/output.txt"
+      printf 'rc="${PIPESTATUS[0]}"\n'
+    fi
     printf 'printf "%%s\\n" "$rc" > %q && mv %q %q\n' "$run_dir/exit_code.tmp" "$run_dir/exit_code.tmp" "$run_dir/exit_code"
     if [[ -n "$barrier" ]]; then
-      printf 'while [[ -d %q && ! -f %q ]]; do sleep 0.1; done\n' "$run_dir" "$barrier"
+      printf 'while [[ -d %q && ! -f %q ]] && kill -0 %q 2>/dev/null; do sleep 0.1; done\n' "$run_dir" "$barrier" "$$"
     fi
     printf 'exit "$rc"\n'
   } > "$runner"
@@ -207,11 +272,12 @@ spawn_pane() {
     pane_id="$(tmux split-window -h -d -P -F '#{pane_id}' -c "$cwd" "bash '$runner'")"
   elif [[ -n "$target_window" ]]; then
     pane_id="$(tmux split-window -d -t "$target_window" -P -F '#{pane_id}' -c "$cwd" "bash '$runner'")"
-  elif tmux has-session -t "$session" 2>/dev/null; then
-    pane_id="$(tmux new-window -d -t "$session" -P -F '#{pane_id}' -c "$cwd" "bash '$runner'")"
   else
-    pane_id="$(tmux new-session -d -s "$session" -c "$cwd" -P -F '#{pane_id}' "bash '$runner'")"
+    pane_id="$(tmux new-window -d -t "$session" -P -F '#{pane_id}' -c "$cwd" "bash '$runner'" 2>/dev/null)" \
+      || pane_id="$(tmux new-session -d -s "$session" -c "$cwd" -P -F '#{pane_id}' "bash '$runner'")"
   fi
+
+  [[ -n "$pane_id" ]] || die "tmux could not start a pane in session '$session'"
 
   printf '%s\n' "$pane_id"
 }
@@ -349,8 +415,9 @@ cmd_ask() {
   [[ "$timeout" =~ ^[0-9]+$ ]] || die "timeout must be a positive integer: $timeout"
 
   local run_dir
-  run_dir="$(mktemp -d "${TMPDIR:-/tmp}/tmux-relay.XXXXXX")"
-  TMP_DIRS+=("$run_dir")
+  make_run_root
+  run_dir="$RUN_ROOT/1-$cli"
+  mkdir -p "$run_dir"
 
   if [[ -n "$prompt_file" ]]; then
     [[ -f "$prompt_file" ]] || die "prompt file not found: $prompt_file"
@@ -370,6 +437,7 @@ cmd_ask() {
 
   local pane_id
   pane_id="$(spawn_pane "$run_dir/run.sh" "$cwd" "$split_mode" "$session")"
+  SPAWNED=1
 
   if [[ "$split_mode" == "1" && -n "${TMUX:-}" ]]; then
     log "running $cli${model:+ ($model)} in split pane $pane_id"
@@ -382,6 +450,7 @@ cmd_ask() {
   local rc
   rc="$(cat "$run_dir/exit_code")"
   cat "$run_dir/output.txt"
+  log_session "$run_dir"
   return "$rc"
 }
 
@@ -449,14 +518,10 @@ cmd_fanout() {
   local labels=()
   local run_dirs=()
   local target_window=""
-  local barrier=""
-  if [[ "$split_mode" == "1" && -n "${TMUX:-}" ]]; then
-    local barrier_dir
-    barrier_dir="$(mktemp -d "${TMPDIR:-/tmp}/tmux-relay-barrier.XXXXXX")"
-    TMP_DIRS+=("$barrier_dir")
-    barrier="$barrier_dir/release"
-  fi
+  make_run_root
+  local barrier="$RUN_ROOT/release"
   local task lhs rhs cli model run_dir pane_id
+  local n=0
 
   for task in "${tasks[@]}"; do
     [[ "$task" == *=* ]] || die "invalid --task format (expected cli[:model]=prompt): $task"
@@ -474,8 +539,9 @@ cmd_fanout() {
     is_supported_cli "$cli" || die "unsupported CLI '$cli'. Supported: ${SUPPORTED_CLIS[*]}"
     command -v "$cli" >/dev/null 2>&1 || die "CLI '$cli' is not installed or not on PATH"
 
-    run_dir="$(mktemp -d "${TMPDIR:-/tmp}/tmux-relay.XXXXXX")"
-    TMP_DIRS+=("$run_dir")
+    n=$((n + 1))
+    run_dir="$RUN_ROOT/$n-$cli"
+    mkdir -p "$run_dir"
 
     if [[ "$rhs" == @* ]]; then
       local file_path="${rhs#@}"
@@ -491,6 +557,7 @@ cmd_fanout() {
     build_runner_script "$run_dir" "$cli" "$model" "$cwd" "$write_mode" "$barrier" "${extra_args[@]:-}"
 
     pane_id="$(spawn_pane "$run_dir/run.sh" "$cwd" "$split_mode" "$session" "$target_window")"
+    SPAWNED=1
     if [[ -z "$target_window" && "$split_mode" != "1" ]]; then
       target_window="$(tmux display-message -p -t "$pane_id" '#{session_name}:#{window_index}' 2>/dev/null || true)"
     fi
@@ -512,12 +579,10 @@ cmd_fanout() {
 
   wait_for_runs "$timeout" "${entries[@]}" || true
 
-  if [[ -n "$barrier" ]]; then
-    if [[ "${TMUX_RELAY_HOLD:-0}" != "0" ]]; then
-      sleep "${TMUX_RELAY_HOLD}"
-    fi
-    : > "$barrier"
+  if [[ "${TMUX_RELAY_HOLD:-0}" != "0" ]]; then
+    sleep "${TMUX_RELAY_HOLD}"
   fi
+  : > "$barrier"
 
   local overall_rc=0
   local i rc
@@ -529,6 +594,7 @@ cmd_fanout() {
     printf '=== [%d] %s [exit=%s] ===\n' "$((i + 1))" "${labels[$i]}" "$rc"
     cat "${run_dirs[$i]}/output.txt"
     printf '\n'
+    log_session "${run_dirs[$i]}"
   done
 
   return "$overall_rc"
