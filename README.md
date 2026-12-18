@@ -84,7 +84,15 @@ bash scripts/tmux-relay.sh ask agy \
 **Read-only caveat:** Enforcement varies by CLI. `codex` (`-s read-only`), `grok` (`--sandbox read-only`), and `agy` (`--mode plan`) use the CLI's own read-only mode.
 `claude` only blocks `Edit,Write,NotebookEdit`, so shell writes depend on its permission settings. `gemini` gets no flag and follows its default approval settings.
 
-Each run times out after 900 seconds. Pass `--timeout <seconds>` to change that. Pass `--write` to allow edits, `--model` to pick a model, `--split` to open a live pane in your current tmux window, and `--` to pass provider-specific flags:
+Each run times out after 900 seconds. These flags change a run:
+
+- `--timeout <seconds>` sets the time limit.
+- `--write` allows edits.
+- `--model` picks a model.
+- `--split` opens a live pane in your current tmux window.
+- `--` passes provider-specific flags.
+
+For example:
 
 ```bash
 bash scripts/tmux-relay.sh ask claude \
