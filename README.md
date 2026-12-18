@@ -1,8 +1,23 @@
 # tmux-relay
 
-One agent skill. Plain `tmux`. Zero daemons, zero MCP servers, zero wrappers.
+Hit a usage limit on one coding CLI? Hand the task off mid-flight to another CLI you already pay for. Plain `tmux`, no daemon, no MCP servers.
 
-Use the native coding CLIs you already pay for — **Claude Code**, **Codex**, **Gemini CLI**, **Antigravity CLI**, and **Grok Build** — and let any one of them delegate or fan out work to any other.
+Works across **Claude Code**, **Codex**, **Gemini CLI**, **Antigravity CLI**, and **Grok Build**. Use it for mid-task quota handoffs, second opinions, or parallel fan-out across tmux panes.
+
+```text
+Claude Code (approaching usage limit):
+> Hand the rest of the OAuth token refresh fix to codex with --write in a split pane.
+
+● Bash(bash .../scripts/tmux-relay.sh ask codex --cwd "$PWD" --write --split <<'EOF'
+  1. Goal: Finish OAuth refresh token rotation and get auth tests passing.
+  2. What's done: Added refresh rotation in src/auth/tokens.ts.
+  3. What's left: Update session middleware and add an expired-token test.
+  4. Files touched: src/auth/tokens.ts, src/auth/types.ts
+  EOF)
+  [tmux-relay] running codex in split pane %14
+  Updated src/auth/middleware.ts and added expired-token test in tests/auth.test.ts.
+  Ran npm test — 18/18 passing.
+```
 
 ## Install
 
@@ -12,13 +27,13 @@ Install globally across every coding agent on your machine:
 npx skills add johnwils/tmux-relay -g
 ```
 
-Requires `bash` and `tmux` (macOS, Linux, or Windows via WSL).
+Requires `bash` and `tmux` (macOS: `brew install tmux`, Linux or WSL: `apt install tmux`).
 
 ## Why
 
 You already pay for first-party subscriptions. Each provider's native CLI gives you the best harness, tool use, and billing for its own models.
 
-You do not need an Electron app, a background daemon, or five MCP servers to ask one CLI for a second opinion from another. `tmux` is already on your machine.
+You do not need an Electron app, a background daemon, or five MCP servers to hand off a task or get a second opinion from another CLI. `tmux` is enough.
 
 **Supported native harnesses:**
 - `claude` — Anthropic Claude Code
@@ -31,11 +46,23 @@ Multi-model aggregators (`opencode`, `pi`, `aider`) and heavy UI wrappers (`T3`)
 
 ## What you can say in any CLI
 
-Once installed, just ask naturally:
+Once installed, ask naturally:
 
+- *"I'm about to hit my usage limit — hand the rest of this task off to `codex` with `--write` in a split pane."*
 - *"Ask `agy` to critique this architecture before we write code."*
 - *"Get a second opinion on this git diff from `grok`."*
 - *"Spawn 4 `claude` Haiku workers in tmux split panes to audit `src/auth.ts`, `src/db.ts`, `src/api.ts`, and `src/billing.ts`."*
+
+## Mid-task handoff template
+
+When handing off mid-task, put these four sections in the prompt file or stdin so the next CLI picks up without starting over:
+
+```text
+1. Goal: <target outcome and verification check>
+2. What's done: <changes already completed>
+3. What's left: <concrete remaining steps>
+4. Files touched: <modified or relevant paths>
+```
 
 ## Script usage
 
@@ -53,6 +80,9 @@ bash scripts/tmux-relay.sh detect
 bash scripts/tmux-relay.sh ask agy \
   --prompt "Review src/ and list the top 3 architectural risks."
 ```
+
+**Read-only caveat:** Enforcement varies by CLI. `codex` (`-s read-only`), `grok` (`--sandbox read-only`), and `agy` (`--mode plan`) use the CLI's own read-only mode.
+`claude` only blocks `Edit,Write,NotebookEdit`, so shell writes depend on its permission settings. `gemini` gets no flag and follows its default approval settings.
 
 Pass `--write` to allow edits, `--model` to pick a model, `--split` to open a live pane in your current tmux window, and `--` to pass provider-specific flags:
 

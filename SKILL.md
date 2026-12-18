@@ -1,12 +1,12 @@
 ---
 name: tmux-relay
-description: Spawn and fan out tasks across native coding CLIs (claude, codex, gemini, agy, grok) through tmux with zero daemons or MCP servers. Use when the user asks to get a second opinion from another coding CLI, delegate a task to another model's native harness, or fan out parallel workers across tmux panes.
+description: Hand off tasks, get second opinions, or fan out parallel work across native coding CLIs (claude, codex, gemini, agy, grok) through plain tmux with no daemons or MCP servers. Use when hitting a usage limit, rate limit, or quota wall mid-task, when asked to hand a task off to another coding CLI, or when asked for a second opinion or parallel tmux workers.
 compatibility: macOS, Linux, and Windows via WSL (requires bash and tmux)
 ---
 
 # tmux-relay
 
-Delegate tasks from any coding CLI to any other native coding CLI through `tmux`.
+Hand off tasks, get second opinions, or fan out parallel work from any coding CLI to any other native coding CLI through `tmux`.
 
 Supported native harnesses:
 - `claude` — Anthropic Claude Code (`claude -p`)
@@ -20,6 +20,7 @@ Non-goals: multi-model aggregators (`opencode`, `pi`, `aider`) and heavy UI wrap
 ## When to trigger
 
 Use this skill when the user asks to:
+- Hand off an in-progress task to another coding CLI when hitting a usage limit, rate limit, or quota wall, or when switching CLIs mid-task.
 - Ask another coding CLI for a plan, architecture critique, or code review.
 - Spawn another model via its native harness (for example, ask Gemini in `agy` from Claude Code, or ask `grok` from `agy`).
 - Fan out parallel workers across `tmux` panes (for example, spawn 4 `claude` Haiku workers to review or audit different files).
@@ -75,6 +76,17 @@ Return a flat list of concrete bugs with file and line numbers.
 EOF
 ```
 
+#### Mid-task handoff template
+
+When handing off an in-progress task (for example, on a usage limit or quota wall), write these four sections into `--prompt-file` or stdin so the next CLI continues without losing context. Add `--write` when the next CLI must continue editing files:
+
+```text
+1. Goal: <target outcome and verification check>
+2. What's done: <changes already completed>
+3. What's left: <concrete remaining steps>
+4. Files touched: <modified or relevant paths>
+```
+
 ### 3. Fan out parallel workers
 
 Use `fanout` to run multiple native CLIs or multiple instances of one CLI in parallel panes.
@@ -95,8 +107,11 @@ Use `@/path/to/prompt.txt` on the right side of `=` for multiline task prompts.
 
 - Never use raw `tmux send-keys` to type prompts. Always use `scripts/tmux-relay.sh` so multiline prompts and quotes never break.
 - Keep spawned runs read-only by default. Pass `--write` only when edits are requested.
+- Read-only caveat: enforcement varies by CLI. `codex` (`-s read-only`), `grok` (`--sandbox read-only`), and `agy` (`--mode plan`) use the CLI's own read-only mode.
+  `claude` only blocks `Edit,Write,NotebookEdit`, so shell writes depend on its permission settings. `gemini` gets no flag and follows its default approval settings.
 - Grok read-only mode has no shell. Put the diff or file text in the prompt instead of asking grok to run `git diff`.
 - Failed, timed-out, and interrupted runs keep their run directory. The path prints to stderr as `run kept: <dir>`. Successful runs delete it. Set `TMUX_RELAY_DIR` to change where run directories live.
+- `INT`, `TERM`, or `HUP` on `scripts/tmux-relay.sh` kills its worker panes. Give the calling tool a timeout above `--timeout`, or run the command in the background.
 - Every grok run gets a session ID. It prints to stderr as `grok session <id>`. Run `grok export <id>` to read the full transcript.
-- Set `--timeout` higher than 300 seconds for large multi-file reviews or refactors.
+- Default timeout is 900 seconds (15 minutes). Pass `--timeout` to override it for shorter checks or longer refactors.
 - Synthesize the returned outputs concisely for the user instead of dumping noisy logs unchanged.

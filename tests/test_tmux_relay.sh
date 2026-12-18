@@ -4,6 +4,8 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 SCRIPT="$ROOT_DIR/scripts/tmux-relay.sh"
 TEST_SESSION="tmux-relay-test-$$"
+TERM_SESSION="${TEST_SESSION}-term"
+INT_SESSION="${TEST_SESSION}-int"
 
 PASS=0
 FAIL=0
@@ -13,6 +15,8 @@ WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/tmux-relay-work.XXXXXX")"
 
 cleanup() {
   tmux kill-session -t "$TEST_SESSION" 2>/dev/null || true
+  tmux kill-session -t "$TERM_SESSION" 2>/dev/null || true
+  tmux kill-session -t "$INT_SESSION" 2>/dev/null || true
   rm -rf "$MOCK_DIR" "$WORK_DIR"
 }
 trap cleanup EXIT INT TERM
@@ -30,7 +34,7 @@ for arg in "\$@"; do
 done
 for arg in "\$@"; do
   if [[ "\$arg" == __TOUCH__* ]]; then
-    touch "\${arg#__TOUCH__}"
+    printf '%s\n' "\$\$" > "\${arg#__TOUCH__}"
     sleep 10
   fi
 done
@@ -96,6 +100,18 @@ assert_eq() {
     printf 'FAIL: %s\n  expected: %s\n  actual:   %s\n' "$name" "$expected" "$actual" >&2
   fi
 }
+
+wait_for_pid_exit() {
+  local pid="$1"
+  for _ in $(seq 1 50); do
+    kill -0 "$pid" 2>/dev/null || return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+out="$(bash "$SCRIPT" --help)"
+assert_contains "help shows 900s default timeout" "$out" "default: 900"
 
 out="$(bash "$SCRIPT" detect)"
 assert_contains "detect finds tmux" "$out" "tmux	installed"
@@ -223,13 +239,14 @@ fi
 
 reset_runs
 marker="$WORK_DIR/started"
-bash "$SCRIPT" ask claude --session "$TEST_SESSION" --cwd "$WORK_DIR" --timeout 60 --prompt "__TOUCH__$marker" >/dev/null 2>&1 &
+bash "$SCRIPT" ask claude --session "$TERM_SESSION" --cwd "$WORK_DIR" --timeout 60 --prompt "__TOUCH__$marker" >/dev/null 2>&1 &
 relay_pid=$!
 for _ in $(seq 1 200); do
-  [[ -f "$marker" ]] && break
+  [[ -s "$marker" ]] && break
   sleep 0.1
 done
-assert_eq "TERM test: pane work started" "yes" "$([[ -f "$marker" ]] && echo yes || echo no)"
+assert_eq "TERM test: pane work started" "yes" "$([[ -s "$marker" ]] && echo yes || echo no)"
+child_pid="$(cat "$marker")"
 kill -TERM "$relay_pid"
 set +e
 wait "$relay_pid"
@@ -237,6 +254,35 @@ rc=$?
 set -e
 assert_eq "TERM exits 143" "143" "$rc"
 assert_eq "TERM keeps the run root" "1" "$(count_runs)"
+assert_eq "TERM kills the spawned pane" "no" "$(tmux list-panes -t "$TERM_SESSION" >/dev/null 2>&1 && echo yes || echo no)"
+assert_eq "TERM stops the spawned worker" "yes" "$(wait_for_pid_exit "$child_pid" && echo yes || echo no)"
+
+reset_runs
+marker1="$WORK_DIR/int-started-1"
+marker2="$WORK_DIR/int-started-2"
+set -m
+bash "$SCRIPT" fanout --session "$INT_SESSION" --cwd "$WORK_DIR" --timeout 60 \
+  --task "claude=__TOUCH__$marker1" \
+  --task "grok=__TOUCH__$marker2" >/dev/null 2>&1 &
+relay_pid=$!
+set +m
+for _ in $(seq 1 200); do
+  [[ -s "$marker1" && -s "$marker2" ]] && break
+  sleep 0.1
+done
+assert_eq "INT test: fanout panes started" "yes" "$([[ -s "$marker1" && -s "$marker2" ]] && echo yes || echo no)"
+child_pid1="$(cat "$marker1")"
+child_pid2="$(cat "$marker2")"
+kill -INT "$relay_pid"
+set +e
+wait "$relay_pid"
+rc=$?
+set -e
+assert_eq "INT exits 130" "130" "$rc"
+assert_eq "INT keeps the run root" "1" "$(count_runs)"
+assert_eq "INT kills all spawned panes" "no" "$(tmux list-panes -t "$INT_SESSION" >/dev/null 2>&1 && echo yes || echo no)"
+assert_eq "INT stops fanout worker 1" "yes" "$(wait_for_pid_exit "$child_pid1" && echo yes || echo no)"
+assert_eq "INT stops fanout worker 2" "yes" "$(wait_for_pid_exit "$child_pid2" && echo yes || echo no)"
 
 reset_runs
 set +e

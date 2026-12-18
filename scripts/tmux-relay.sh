@@ -3,9 +3,10 @@ set -euo pipefail
 
 SUPPORTED_CLIS=(claude codex gemini agy grok)
 DEFAULT_SESSION="tmux-relay"
-DEFAULT_TIMEOUT=300
+DEFAULT_TIMEOUT=900
 RUN_ROOT=""
 SPAWNED=0
+SPAWNED_PANES=()
 # shellcheck disable=SC2016
 GROK_JQ_FILTER='. as $l | (try fromjson catch null) as $e
 | if ($e|type) != "object" then $l + "\n"
@@ -17,6 +18,12 @@ GROK_JQ_FILTER='. as $l | (try fromjson catch null) as $e
 
 on_exit() {
   local rc="$1"
+  if [[ "$rc" != "0" && ${#SPAWNED_PANES[@]} -gt 0 ]]; then
+    local pane_id
+    for pane_id in "${SPAWNED_PANES[@]}"; do
+      tmux kill-pane -t "$pane_id" 2>/dev/null || true
+    done
+  fi
   [[ -n "$RUN_ROOT" && -d "$RUN_ROOT" ]] || return 0
   : > "$RUN_ROOT/release"
   if [[ "$rc" == "0" || "$SPAWNED" == "0" ]]; then
@@ -28,6 +35,7 @@ on_exit() {
 trap 'on_exit $?' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 make_run_root() {
   local tmp="${TMPDIR:-/tmp}"
@@ -83,7 +91,7 @@ Environment:
 Common options:
   -m, --model <model>       Model ID or alias for the target CLI (ask only)
   -C, --cwd <dir>           Working directory for the spawned CLI (default: current dir)
-  -t, --timeout <seconds>   Timeout in seconds (default: 300)
+  -t, --timeout <seconds>   Timeout in seconds (default: 900)
   -w, --write               Allow file edits (default is read-only / plan mode)
   -s, --split               Open panes in the current tmux window when inside tmux
       --session <name>      Background tmux session name (default: tmux-relay)
@@ -437,6 +445,7 @@ cmd_ask() {
 
   local pane_id
   pane_id="$(spawn_pane "$run_dir/run.sh" "$cwd" "$split_mode" "$session")"
+  SPAWNED_PANES+=("$pane_id")
   SPAWNED=1
 
   if [[ "$split_mode" == "1" && -n "${TMUX:-}" ]]; then
@@ -557,6 +566,7 @@ cmd_fanout() {
     build_runner_script "$run_dir" "$cli" "$model" "$cwd" "$write_mode" "$barrier" "${extra_args[@]:-}"
 
     pane_id="$(spawn_pane "$run_dir/run.sh" "$cwd" "$split_mode" "$session" "$target_window")"
+    SPAWNED_PANES+=("$pane_id")
     SPAWNED=1
     if [[ -z "$target_window" && "$split_mode" != "1" ]]; then
       target_window="$(tmux display-message -p -t "$pane_id" '#{session_name}:#{window_index}' 2>/dev/null || true)"
