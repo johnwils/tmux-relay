@@ -27,7 +27,7 @@ Install globally across every coding agent on your machine:
 npx skills add johnwils/tmux-relay -g
 ```
 
-Requires `bash` and `tmux` (macOS: `brew install tmux`, Linux or WSL: `apt install tmux`). `jq` is optional. The script uses `jq` only to filter the live `grok` output in its pane.
+Requires `bash` and `tmux` (macOS: `brew install tmux`, Linux or WSL: `apt install tmux`). `jq` is optional. When `jq` is installed, the script uses it to format both the live `grok` pane and the captured `output.txt`.
 
 ## Why
 

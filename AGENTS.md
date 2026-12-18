@@ -23,5 +23,5 @@ There is no formatter, typecheck or CI.
 - Requires `bash` and `tmux`. `jq` is optional and only streams `grok` output.
 - Default timeout is 900 seconds.
 - A run that fails, or that receives INT, TERM or HUP, kills its worker panes. A failed run keeps its run directory.
-- An installed copy of the skill lives at `~/.agents/skills/tmux-relay`. It is a copy, not a link, and does not update itself. Reinstall after a change.
+- Installed copies of the skill live at `~/.agents/skills/tmux-relay` (which `~/.claude/skills/tmux-relay` symlinks to) and `~/.gemini/config/skills/tmux-relay`. Both are copies, not links to this repo, and do not update themselves. Reinstall or sync both after a change.
 - Work on a branch, not `main`.
