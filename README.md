@@ -27,7 +27,7 @@ Install globally across every coding agent on your machine:
 npx skills add johnwils/tmux-relay -g
 ```
 
-Requires `bash` and `tmux` (macOS: `brew install tmux`, Linux or WSL: `apt install tmux`).
+Requires `bash` and `tmux` (macOS: `brew install tmux`, Linux or WSL: `apt install tmux`). `jq` is optional. The script uses `jq` only to filter the live `grok` output in its pane.
 
 ## Why
 
@@ -84,7 +84,7 @@ bash scripts/tmux-relay.sh ask agy \
 **Read-only caveat:** Enforcement varies by CLI. `codex` (`-s read-only`), `grok` (`--sandbox read-only`), and `agy` (`--mode plan`) use the CLI's own read-only mode.
 `claude` only blocks `Edit,Write,NotebookEdit`, so shell writes depend on its permission settings. `gemini` gets no flag and follows its default approval settings.
 
-Pass `--write` to allow edits, `--model` to pick a model, `--split` to open a live pane in your current tmux window, and `--` to pass provider-specific flags:
+Each run times out after 900 seconds. Pass `--timeout <seconds>` to change that. Pass `--write` to allow edits, `--model` to pick a model, `--split` to open a live pane in your current tmux window, and `--` to pass provider-specific flags:
 
 ```bash
 bash scripts/tmux-relay.sh ask claude \
@@ -126,6 +126,10 @@ bash tests/smoke.sh grok
 Each run checks a plain reply and a read-only write canary. Grok also checks live output and `grok export`.
 
 Failed runs keep their files under `TMUX_RELAY_DIR` (default `${TMPDIR:-/tmp}/tmux-relay`). The path prints to stderr as `run kept: <dir>`.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
 
 ---
 
